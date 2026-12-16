@@ -1,0 +1,41 @@
+{
+  "campuses": [
+    {
+      "id": "kzn",
+      "name": "Kazan",
+      "timezone": "Europe/Moscow",
+      "durations": [
+        30,
+        60,
+        90,
+        120
+      ],
+      "max_active_per_user": 3,
+      "max_advance_days": 14,
+      "checkin_before_min": 10,
+      "checkin_after_min": 15,
+      "autorelease": false,
+      "report_cooldown_min": 30,
+      "history_hours": 12
+    }
+  ],
+  "devices": [
+    {
+      "id": 1,
+      "campus": "kzn",
+      "token_sha256": "<SHA256_HEX_OF_DEVICE_TOKEN>",
+      "rooms": [],
+      "camera_ids": [
+        "door-1"
+      ]
+    }
+  ],
+  "cameras": [
+    {
+      "id": "door-1",
+      "token_sha256": "<SHA256_HEX_OF_CAMERA_21ID_APP_KEY>",
+      "room_id": 1,
+      "door_id": "main"
+    }
+  ]
+}
