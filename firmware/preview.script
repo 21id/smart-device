@@ -1,0 +1,90 @@
+# Host smoke: SMART_API_URL=http://localhost:PORT SMART_DEVICE_TOKEN=smoke-device-1-token \
+#   cargo run -- --script preview.script   (backend/smoke.py approves auth after 4s)
+# Fresh start: setup opens by itself and cannot be skipped until a six digit PIN is confirmed.
+# Geometry (480x480): PIN keypad is bottom anchored at y=472. Setup/confirm (no Back button):
+# rows y=273/331/389/447, so OK is 447. Unlock (Back button below): rows y=221/279/337/395, OK 395.
+# Columns x=131/240/349.
+wait 300
+shot /tmp/21-first-boot-setup.png
+tap 131 273          # 1
+tap 240 273          # 2
+tap 349 273          # 3
+tap 131 331          # 4
+tap 240 331          # 5
+tap 349 331          # 6
+shot /tmp/21-first-boot-setup-filled.png
+tap 349 447          # OK -> Confirm PIN
+wait 300
+shot /tmp/21-first-boot-confirm.png
+tap 131 273
+tap 240 273
+tap 349 273
+tap 131 331
+tap 240 331
+tap 349 331
+tap 349 447          # OK -> PIN saved, admin page
+wait 800
+shot /tmp/21-first-boot-saved.png
+tap 436 28           # Exit (header button x400..472)
+wait 800
+shot /tmp/21-schedule.png
+# Settings: banner touch area is x284..464, y16..72; triple tap within 1s.
+tap 380 44
+tap 380 44
+tap 380 44
+wait 600
+shot /tmp/21-settings-public.png
+tap 240 442          # Edit settings -> PIN unlock
+wait 300
+shot /tmp/21-settings-pin.png
+tap 131 221          # 1
+tap 240 221          # 2
+tap 349 221          # 3
+tap 131 279          # 4
+tap 240 279          # 5
+tap 349 279          # 6
+shot /tmp/21-settings-pin-filled.png
+tap 349 395          # OK
+wait 800
+shot /tmp/21-settings-admin.png
+tap 424 82           # Edit Wi-Fi row
+wait 300
+shot /tmp/21-settings-keyboard.png
+tap 240 460          # Cancel
+wait 300
+tap 181 448          # Add / remove camera
+wait 300
+tap 29 322           # key a
+tap 441 412          # OK -> camera editor
+wait 300
+tap 438 115          # horizontal + (row y93..137, button x412..464)
+wait 200
+shot /tmp/21-settings-camera.png
+tap 240 448          # Back
+wait 300
+tap 414 448          # Lock
+wait 300
+shot /tmp/21-settings-locked.png
+tap 436 28           # Exit settings -> schedule
+wait 800
+tap 200 267          # second event
+wait 300
+shot /tmp/21-selected-event.png
+tap 353 97           # room tab 2
+wait 800
+shot /tmp/21-room-switch.png
+tap 127 97           # back to room tab 1
+wait 800
+tap 126 387          # Create new booking
+wait 300
+tap 183 161          # 60 min duration
+wait 300
+shot /tmp/21-booking.png
+tap 60 216           # first slot -> busy overlay (tap = 210ms; issuer delays creation 1.6s), then QR auth
+wait 190             # busy shot ~400ms after press, spinner must be visible
+shot /tmp/21-busy.png
+wait 1900            # QR shot ~2.3s after press, creation done at ~1.7s
+shot /tmp/21-auth.png
+wait 5500            # smoke auto-approves 4s after creation (~5.7s); result shot ~7.8s
+shot /tmp/21-result.png
+quit

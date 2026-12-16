@@ -1,0 +1,50 @@
+[package]
+name = "smart-terminal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "smart-terminal"
+path = "src/main.rs"
+
+[dependencies]
+log = "0.4"
+qrcode = { version = "0.15", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+
+# Host (tests/screenshots): std Slint. Device: no_std Slint core (std pulls fontique -> memmap2,
+# which does not build for ESP-IDF libc). Fonts are embedded bitmaps (build.rs), so no system
+# font stack is needed. unsafe-single-threaded is sound here because all Slint objects and
+# rendering stay on the main thread; workers only use Weak::upgrade_in_event_loop (Send,
+# atomic-only, upgrade is thread-checked) after the platform is set before workers spawn.
+[target.'cfg(not(target_os = "espidf"))'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "renderer-software", "libm", "unsafe-single-threaded"] }
+esp-idf-svc = { version = "0.54", default-features = false, features = ["std", "alloc", "binstart"] }
+
+[build-dependencies]
+embuild = { version = "0.33.7", features = ["espidf"] }
+slint-build = "1.19"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = false
+
+# esp-idf-sys reads this from the root crate. src/ is the extra C component (panel.c).
+[package.metadata.esp-idf-sys]
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+esp_idf_version = "v5.4.5"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = "src"
