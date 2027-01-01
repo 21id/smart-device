@@ -42,7 +42,7 @@ Rust (esp toolchain), ESP-IDF v5.4.5, Slint software renderer. Install `espup`, 
 cd firmware
 export SMART_WIFI_SSID=<ssid> SMART_WIFI_PASS=<pass>
 # optional: SMART_API_URL=https://<host> (default https://app.21id.uz), SMART_LANG=en|ru|uz
-cargo +esp build --release --target xtensa-esp32s3-espidf -Zbuild-std=std,panic_abort
+./build-esp32s3.sh    # release build; checks the image fits the 8 MB app partition
 cargo +esp run --release --target xtensa-esp32s3-espidf    # flash and monitor
 # single merged image (bootloader + partitions + app) for offline flashing, written at 0x0:
 espflash save-image --chip esp32s3 --merge --flash-size 16mb <elf> merged.bin

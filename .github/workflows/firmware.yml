@@ -61,8 +61,8 @@ jobs:
             firmware/.embuild
             firmware/target
           key: esp32s3-${{ runner.os }}-1.100.0.0-${{ hashFiles('firmware/Cargo.lock', 'firmware/.cargo/config.toml', 'firmware/sdkconfig.defaults', 'firmware/partitions.csv') }}
-      - name: Compile and link for the device (no flashing)
-        run: cargo +esp build --locked --release --target xtensa-esp32s3-espidf -Zbuild-std=std,panic_abort
+      - name: Compile and link for the device (no flashing), image must fit the app partition
+        run: ./build-esp32s3.sh
         working-directory: firmware
       # No SMART_* variables are set, so the image holds no Wi-Fi name, password or token.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -70,6 +70,7 @@ jobs:
           name: smart-terminal-esp32s3
           path: |
             firmware/target/xtensa-esp32s3-espidf/release/smart-terminal
+            firmware/target/xtensa-esp32s3-espidf/release/smart-terminal.bin
             firmware/target/xtensa-esp32s3-espidf/release/bootloader.bin
             firmware/target/xtensa-esp32s3-espidf/release/partition-table.bin
           retention-days: 14
