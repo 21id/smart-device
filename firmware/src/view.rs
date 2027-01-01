@@ -446,7 +446,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web-app/web21/device_view_examples");
+    // Copies of 21ID's example views (21id/web-app, web21/device_view_examples), the contract this renderer
+    // is built against. Copy them again when the view format changes.
+    const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/views");
 
     fn example(name: &str) -> Card {
         let text = std::fs::read_to_string(format!("{EXAMPLES}/{name}.json")).unwrap();
