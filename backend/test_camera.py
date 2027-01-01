@@ -175,3 +175,100 @@ def test_revoked_camera_binding_stops_companion_checkin(env, monkeypatch):
     send(env)
     assert not applied
     assert env.client.post(f"/v1/actions/{aid}/poll", headers=h).json()["status"] == "pending"
+
+
+REASONS = ["face_recognition_refused", "face_not_enrolled", "student_blocked"]
+
+
+@pytest.fixture
+def named(env, monkeypatch):
+    """A real booking and the web-app answering the named face check with `env.reason`."""
+    import httpx
+    import time
+    monkeypatch.setenv("ROOM_IDENTITY_URL", "https://app.test")
+    monkeypatch.setenv("ROOM_IDENTITY_TOKEN", "I" * 40)
+    env.asked, env.reason = [], REASONS[0]
+
+    def web_app(req):
+        env.asked.append((req.url.path, json.loads(req.content)["nickname"]))
+        if env.reason is None:
+            return httpx.Response(200, json={"subject": SUBJ, "nickname": "alex"})
+        return httpx.Response(409, json={"code": env.reason, "message": "server text"})
+
+    monkeypatch.setattr(identity, "_client", httpx.Client(transport=httpx.MockTransport(web_app)))
+    monkeypatch.setattr(identity, "begin", lambda: (identity.State("", "", None, 0), "https://id/qr", 0, 60))
+    main._actions.clear()
+    room = store.add_room("a", "Room", "L1", 4)
+    con = store._db()
+    now = int(time.time())
+    env.event = con.execute(
+        "INSERT INTO events(room_id,start,end,title,subject,display,created) VALUES(?,?,?,?,?,?,?)",
+        (room, now, now + 1800, "Alex", SUBJ, "alex", now)).lastrowid
+    con.close()
+
+    def checkin(**body):
+        camera_ref = [{"id": "k1", "horizontal": 50, "vertical": 50}]
+        r = env.client.post("/v1/actions", headers={"Authorization": "Bearer dev"}, json={
+            "room_id": room, "action": "checkin", "event_id": env.event, "cameras": camera_ref} | body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    env.checkin = checkin
+    return env
+
+
+@pytest.mark.parametrize("reason", [*REASONS, "something_new"])
+def test_the_public_screen_never_learns_the_reason(named, caplog, reason):
+    caplog.set_level("DEBUG")
+    named.reason = reason
+    out = named.checkin()
+    assert out["qr"] == "https://id/qr"
+    assert out["face"] == {"code": "camera_unavailable", "text":
+                           "Camera check-in is not available for this booking. Scan the QR."}
+    assert reason not in json.dumps(out) and "alex" not in json.dumps(out)
+    assert named.asked == [("/api/room-identity/resolve", "alex")]
+    assert not [r for r in caplog.records if "alex" in r.getMessage() or reason in r.getMessage()]
+
+
+def test_a_slow_check_does_not_hold_up_the_qr(named, monkeypatch):
+    import threading
+    import time
+    release = threading.Event()
+    monkeypatch.setattr(identity, "face_access", lambda nick: release.wait(5) and {"ok": False})
+    began = time.monotonic()
+    out = named.checkin()
+    took = time.monotonic() - began
+    release.set()
+    assert out["qr"] == "https://id/qr" and out["face"] is None
+    assert took < 1.5
+
+
+def test_no_face_note_when_the_camera_can_be_used_or_is_not_used(named):
+    named.reason = None
+    assert named.checkin()["face"] is None
+    named.asked.clear()
+    assert named.checkin(cameras=[])["face"] is None
+    assert named.checkin(event_id=999)["face"] is None
+    assert not named.asked
+
+
+def test_a_shared_booking_never_says_who_refused(named):
+    store.participant_add(named.event, "b" * 24, "bob")
+    assert named.checkin()["face"] is None and not named.asked
+
+
+def test_a_booking_without_a_nickname_is_not_asked_about(named):
+    con = store._db()
+    con.execute("UPDATE events SET display='21ID card ····aaaa'")
+    con.close()
+    assert named.checkin()["face"] is None and not named.asked
+
+
+def test_a_roster_scan_never_says_who_refused(named):
+    named.checkin()
+    named.asked.clear()
+    for status in ("idle", "denied"):
+        named.seen = {"status": status}
+        body = send(named, nonce=("ab" if status == "idle" else "cd") * 16).json()
+        assert set(body) == {"status", "unlock", "nonce"} and body["status"] == status
+    assert not named.asked

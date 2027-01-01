@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS participants(
 CREATE TABLE IF NOT EXISTS grants(
   room_id INTEGER NOT NULL REFERENCES rooms(id), subject TEXT NOT NULL, nickname TEXT NOT NULL,
   created INTEGER NOT NULL, PRIMARY KEY(room_id, subject));
+CREATE TABLE IF NOT EXISTS site_campuses(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, timezone TEXT NOT NULL, created INTEGER NOT NULL);
 """
 
 _campuses = {}
@@ -55,7 +57,13 @@ SUBJECT = re.compile(r"^[a-f0-9]{24}$")
 
 def _load_settings():
     raw = os.environ.get("SMART_SETTINGS", "settings.json")
-    data = json.loads(raw) if raw.lstrip().startswith("{") else json.load(open(raw))
+    if raw.lstrip().startswith("{"):
+        data = json.loads(raw)
+    elif os.path.exists(raw):
+        with open(raw) as f:
+            data = json.load(f)
+    else:
+        data = {}  # empty config: campuses come from the database, no devices
     _campuses.clear()
     _devices.clear()
     _cameras.clear()
@@ -97,6 +105,9 @@ def init():
         con.executescript(SCHEMA)
         if "event_id" not in [r["name"] for r in con.execute("PRAGMA table_info(reports)")]:
             con.execute("ALTER TABLE reports ADD COLUMN event_id INTEGER REFERENCES events(id)")
+        for r in con.execute("SELECT id,name,timezone FROM site_campuses ORDER BY created,id"):
+            if r["id"] not in _campuses:  # file config wins over dynamic rows
+                _campuses[r["id"]] = {**DEFAULTS, "id": r["id"], "name": r["name"], "timezone": r["timezone"]}
     finally:
         con.close()
 
@@ -324,7 +335,10 @@ def apply(device_id, action, subject, display):
 
 
 def _apply(con, dev, cfg, kind, room_id, a, subject, display, now):
-    if room_id not in _room_ids(con, dev):
+    if dev is None:  # site user: any existing room, no device scoping
+        if con.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone() is None:
+            return "denied"
+    elif room_id not in _room_ids(con, dev):
         return "denied"
     if kind == "book":
         start, dur = a.get("start"), a.get("duration")
@@ -414,5 +428,113 @@ def add_room(campus, name, location, capacity):
         cur = con.execute("INSERT INTO rooms(campus,name,location,capacity) VALUES(?,?,?,?)",
                           (campus, name.strip(), location.strip(), capacity))
         return cur.lastrowid
+    finally:
+        con.close()
+
+
+CAMPUS_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def site_campuses():
+    return [{"id": c["id"], "name": c["name"], "timezone": c["timezone"]} for c in _campuses.values()]
+
+
+def add_site_campus(cid, name, timezone):
+    """Persist a campus with default booking rules; ValueError on bad input or duplicate id."""
+    if not isinstance(cid, str) or not CAMPUS_ID.match(cid):
+        raise ValueError("invalid campus id")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise ValueError("invalid name")
+    try:
+        ZoneInfo(timezone)
+    except (KeyError, ValueError, TypeError, OSError):
+        raise ValueError("invalid timezone")
+    con = _db()
+    try:
+        _tx(con)
+        try:
+            if cid in _campuses:
+                raise ValueError("campus exists")
+            con.execute("INSERT INTO site_campuses(id,name,timezone,created) VALUES(?,?,?,?)",
+                        (cid, name.strip(), timezone, int(clock())))
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+        con.execute("COMMIT")
+        _campuses[cid] = {**DEFAULTS, "id": cid, "name": name.strip(), "timezone": timezone}
+    except sqlite3.IntegrityError:
+        raise ValueError("campus exists")
+    finally:
+        con.close()
+
+
+def _day_bounds(tz, day):
+    z = ZoneInfo(tz)
+    a = datetime(day.year, day.month, day.day, tzinfo=z)
+    nxt = day.fromordinal(day.toordinal() + 1)
+    b = datetime(nxt.year, nxt.month, nxt.day, tzinfo=z)
+    return int(a.timestamp()), int(b.timestamp())
+
+
+def site_schedule(room_id, day, subject=None):
+    """Free slots and anonymous busy intervals of a room for a campus-local date; None if unknown room."""
+    con = _db()
+    try:
+        cfg = _room_cfg(con, room_id)
+        if cfg is None:
+            return None
+        lo, hi = _day_bounds(cfg["timezone"], day)
+        now = int(clock())
+        durs = sorted(int(d) for d in cfg["durations"])
+        step = durs[0] * 60
+        evs = con.execute("SELECT id,start,end,subject FROM events WHERE room_id=? AND cancelled=0 AND start<? AND end>? ORDER BY start",
+                          (room_id, hi, lo)).fetchall()
+        limit = now + int(cfg["max_advance_days"]) * 86400
+        slots = []
+        t = lo
+        while t < hi:
+            ok = [d for d in durs if t + d * 60 > now and t + step > now and t <= limit
+                  and not any(e["start"] < t + d * 60 and e["end"] > t for e in evs)]
+            if ok:
+                slots.append({"start": t, "durations": ok})
+            t += step
+        return {"slots": slots, "events": [
+            {"id": e["id"], "start": e["start"], "end": e["end"],
+             "mine": bool(subject) and e["subject"] == subject} for e in evs]}
+    finally:
+        con.close()
+
+
+def site_book(room_id, start, duration, subject, display):
+    """'approved' | 'denied' | 'conflict' under the terminal booking rules, atomically."""
+    return _site_tx(room_id, "book", {"room_id": room_id, "start": start, "duration": duration}, subject, display)
+
+
+def site_cancel(event_id, subject):
+    """Owner-only cancel; 'approved' | 'denied'."""
+    con = _db()
+    try:
+        r = con.execute("SELECT room_id FROM events WHERE id=?", (event_id,)).fetchone()
+    finally:
+        con.close()
+    if r is None:
+        return "denied"
+    return _site_tx(r["room_id"], "cancel", {"room_id": r["room_id"], "event_id": event_id}, subject, subject)
+
+
+def _site_tx(room_id, kind, action, subject, display):
+    if not isinstance(subject, str) or not subject:
+        raise ValueError("subject required")
+    con = _db()
+    try:
+        _tx(con)
+        try:
+            cfg = _room_cfg(con, room_id)
+            res = "denied" if cfg is None else _apply(con, None, cfg, kind, room_id, action, subject, display, int(clock()))
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+        con.execute("COMMIT" if res == "approved" else "ROLLBACK")
+        return res
     finally:
         con.close()

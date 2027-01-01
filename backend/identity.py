@@ -391,3 +391,48 @@ def room_frame(jpeg: bytes, camera_id: str, horizontal: int, vertical: int, mode
             or not _NICK.match(nick):
         raise RoomUnavailable()
     return {"status": "approved", "subject": subject, "nickname": nick}
+
+
+# Why one named student cannot use the camera; every text sends them to the QR.
+FACE_TEXT = {
+    "student_not_found": "Student not found. Scan the QR code to sign in.",
+    "student_blocked": "This app is blocked in your 21ID. Scan the QR code to sign in.",
+    "face_not_enrolled": "Face ID is not set up. Scan the QR code to sign in.",
+    "face_recognition_refused": "Face recognition is off in your 21ID. Scan the QR code to sign in.",
+    "rate_limited": "Too many tries. Wait a minute or scan the QR code.",
+}
+FACE_FAILED = "Face recognition is unavailable. Scan the QR code to sign in."
+# What the shared terminal screen gets for every reason above: whoever taps there is not
+# identified, so the reason would tell a stranger about another student.
+FACE_PUBLIC = {"code": "camera_unavailable",
+               "text": "Camera check-in is not available for this booking. Scan the QR."}
+
+
+def face_access(nickname: str) -> dict:
+    """Whether the camera can recognise this student: {ok, subject, nickname} or {ok, code, text}."""
+    failed = {"ok": False, "code": "unavailable", "text": FACE_FAILED}
+    base = _env("ROOM_IDENTITY_URL").rstrip("/")
+    token = _env("ROOM_IDENTITY_TOKEN")
+    if len(token) < 32 or not _secure_url(base) or not _NICK.match(nickname):
+        return failed
+    body = {"nickname": nickname, "purpose": "face"}
+    if app := _env("ID_CLIENT_ID"):
+        body["app_id"] = app
+    try:
+        r = _http().post(base + "/api/room-identity/resolve", json=body,
+                         headers={"Authorization": "Bearer " + token},
+                         timeout=httpx.Timeout(4.0, connect=2.0))
+        data = r.json() if len(r.content) <= 1024 else None
+    except (httpx.HTTPError, ValueError):
+        return failed
+    if not isinstance(data, dict):
+        return failed
+    if r.status_code != 200:
+        code = data.get("code")
+        if not isinstance(code, str) or code not in FACE_TEXT:
+            return failed
+        return {"ok": False, "code": code, "text": FACE_TEXT[code]}
+    subject = data.get("subject")
+    if not isinstance(subject, str) or not SUBJECT.match(subject) or data.get("nickname") != nickname:
+        return failed
+    return {"ok": True, "subject": subject, "nickname": nickname}
