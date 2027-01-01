@@ -856,7 +856,7 @@ mod tests {
         let mut c = core(t);
         c.set_pin("123456", t).unwrap();
         c.apply("lock", "", "", t);
-        c.store.set("token", "abcdefgh1234").unwrap();
+        c.store.set("token", &"t".repeat(12)).unwrap();
         let r = c.apply("unpair", "", "", t);
         assert!(r.close && !r.restart);
         assert!(c.store.get("token").unwrap().is_some());
