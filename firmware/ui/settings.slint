@@ -4,11 +4,11 @@ export global Setup {
     in-out property <string> version;
     in-out property <string> ssid;
     in-out property <string> backend;
-    in-out property <string> cameras; // comma separated id:h:v
+    in-out property <bool> paired;
     in-out property <image> github;
     in-out property <image> telegram;
-    // operation, a, b, c: pin,digits | unlock | wifi,ssid,password | token,key | backend,url | add,id,h,v | remove,id | close | lock
-    callback submit(string, string, string, string);
+    // operation, a, b, c: pin,digits | unlock | wifi,ssid,password | unpair | backend,url | close | lock
+    callback submit(string, string, string);
     // returns the argument without its last character (grapheme-safe, implemented by the host)
     pure callback pop(string) -> string;
 }
@@ -122,13 +122,10 @@ export component Settings inherits Rectangle {
 
     property <string> pin;
     property <string> first;
-    property <string> edit; // "", ssid, password, key, backend, camid
+    property <string> edit; // "", ssid, password, backend
     property <string> buf;
     property <string> new-ssid;
-    property <string> cam-id;
-    property <int> cam-h: 60;
-    property <int> cam-v: 60;
-    property <bool> secret: root.edit == "password" || root.edit == "key";
+    property <bool> secret: root.edit == "password";
 
     function wipe() {
         root.pin = "";
@@ -136,27 +133,18 @@ export component Settings inherits Rectangle {
         root.buf = "";
         root.new-ssid = "";
         root.edit = "";
-        root.cam-id = "";
     }
-    function clamp(v: int) -> int { return v < 10 ? 10 : v > 100 ? 100 : v; }
     function accept-edit() {
         if (root.edit == "ssid") {
             root.new-ssid = root.buf;
             root.buf = "";
             root.edit = "password";
         } else if (root.edit == "password") {
-            Setup.submit("wifi", root.new-ssid, root.buf, "");
-            root.wipe();
-        } else if (root.edit == "key") {
-            Setup.submit("token", root.buf, "", "");
+            Setup.submit("wifi", root.new-ssid, root.buf);
             root.wipe();
         } else if (root.edit == "backend") {
-            Setup.submit("backend", root.buf, "", "");
+            Setup.submit("backend", root.buf, "");
             root.wipe();
-        } else if (root.edit == "camid") {
-            root.cam-id = root.buf;
-            root.buf = "";
-            root.edit = "";
         }
     }
     function accept-pin() {
@@ -170,7 +158,7 @@ export component Settings inherits Rectangle {
             Setup.page = "confirm";
         } else if (Setup.page == "confirm") {
             if (root.pin == root.first) {
-                Setup.submit("pin", root.pin, "", "");
+                Setup.submit("pin", root.pin, "");
             } else {
                 Setup.message = "PINs do not match";
                 Setup.page = "setup";
@@ -178,7 +166,7 @@ export component Settings inherits Rectangle {
             root.pin = "";
             root.first = "";
         } else {
-            Setup.submit("unlock", root.pin, "", "");
+            Setup.submit("unlock", root.pin, "");
             root.pin = "";
         }
     }
@@ -214,7 +202,7 @@ export component Settings inherits Rectangle {
             height: 38px;
             clicked => {
                 root.wipe();
-                Setup.submit("close", "", "", "");
+                Setup.submit("close", "", "");
             }
         }
     }
@@ -300,38 +288,19 @@ export component Settings inherits Rectangle {
     }
 
     // Admin page, overview
-    if Setup.page == "admin" && root.edit == "" && root.cam-id == "": VerticalLayout {
+    if Setup.page == "admin" && root.edit == "": VerticalLayout {
         x: 16px;
         y: 60px;
         width: 448px;
         height: 410px;
-        spacing: 6px;
+        spacing: 8px;
         if Setup.message != "": Text { text: Setup.message; color: #c0392b; font-size: 14px; wrap: word-wrap; }
         Row { label: "Wi-Fi"; value: Setup.ssid == "" ? "Not connected" : Setup.ssid; edit => { root.buf = Setup.ssid; root.edit = "ssid"; } }
-        Row { label: "API key"; value: "••••••••"; edit => { root.buf = ""; root.edit = "key"; } }
-        Row { label: "Backend"; value: Setup.backend; edit => { root.buf = Setup.backend; root.edit = "backend"; } }
-        Text { text: "Cameras (id:horizontal%:vertical%)"; color: #4a5a6a; font-size: 14px; }
-        Rectangle {
-            background: #eef3f8;
-            border-radius: 8px;
-            vertical-stretch: 1;
-            Text {
-                x: 10px;
-                y: 6px;
-                width: parent.width - 20px;
-                height: parent.height - 12px;
-                text: Setup.cameras == "" ? "none" : Setup.cameras;
-                color: #0b1620;
-                font-size: 15px;
-                wrap: word-wrap;
-                overflow: elide;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Btn { text: "Add / remove camera"; clicked => { root.buf = ""; root.edit = "camid"; } }
-            Btn { text: "Lock"; fill: #6b7a89; width: 110px; clicked => { root.wipe(); Setup.submit("lock", "", "", ""); } }
-        }
+        Row { label: "Backend"; value: Setup.backend == "" ? "https://app.21id.uz" : Setup.backend; edit => { root.buf = Setup.backend; root.edit = "backend"; } }
+        Text { text: Setup.paired ? "Paired with 21ID. Cameras are added to this screen in 21ID." : "Not paired: the home screen shows the pairing code."; color: #4a5a6a; font-size: 15px; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        if Setup.paired: Btn { text: "Remove pairing"; fill: #c0392b; clicked => { root.wipe(); Setup.submit("unpair", "", ""); } }
+        Btn { text: "Lock"; fill: #6b7a89; clicked => { root.wipe(); Setup.submit("lock", "", ""); } }
     }
 
     // Text editor with keyboard
@@ -343,7 +312,7 @@ export component Settings inherits Rectangle {
         spacing: 6px;
         Text {
             text: root.edit == "ssid" ? "Wi-Fi network name" : root.edit == "password" ? "Wi-Fi password for " + root.new-ssid
-                : root.edit == "key" ? "API key" : root.edit == "backend" ? "Backend URL (https://)" : "Camera id";
+                : "Backend URL (https://)";
             color: #4a5a6a;
             font-size: 14px;
         }
@@ -372,50 +341,5 @@ export component Settings inherits Rectangle {
             accept => { root.accept-edit(); }
         }
         Btn { text: "Cancel"; fill: #6b7a89; height: 36px; clicked => { root.buf = ""; root.new-ssid = ""; root.edit = ""; } }
-    }
-
-    // Camera editor
-    if Setup.page == "admin" && root.edit == "" && root.cam-id != "": VerticalLayout {
-        x: 16px;
-        y: 60px;
-        width: 448px;
-        height: 410px;
-        spacing: 8px;
-        Text { text: "Camera " + root.cam-id; color: #0b1620; font-size: 20px; font-weight: 700; }
-        for axis[i] in ["Horizontal (full = 100%, centre)", "Vertical (full = 100%, centre)"]: HorizontalLayout {
-            spacing: 8px;
-            Text { text: axis; color: #0b1620; font-size: 17px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-            Btn { text: "−"; width: 52px; clicked => {
-                if (i == 0) { root.cam-h = root.clamp(root.cam-h - 10); } else { root.cam-v = root.clamp(root.cam-v - 10); }
-            } }
-            Text { text: (i == 0 ? root.cam-h : root.cam-v) + "%"; width: 64px; font-size: 22px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; color: #0b1620; }
-            Btn { text: "+"; width: 52px; clicked => {
-                if (i == 0) { root.cam-h = root.clamp(root.cam-h + 10); } else { root.cam-v = root.clamp(root.cam-v + 10); }
-            } }
-        }
-        Text {
-            text: "Tap − or + to change the scan area in 10% steps.";
-            color: #4a5a6a;
-            font-size: 15px;
-            wrap: word-wrap;
-        }
-        Rectangle { vertical-stretch: 1; }
-        Btn {
-            text: "Add / update camera";
-            fill: #12a150;
-            clicked => {
-                Setup.submit("add", root.cam-id, root.cam-h + "", root.cam-v + "");
-                root.cam-id = "";
-            }
-        }
-        Btn {
-            text: "Remove camera";
-            fill: #c0392b;
-            clicked => {
-                Setup.submit("remove", root.cam-id, "", "");
-                root.cam-id = "";
-            }
-        }
-        Btn { text: "Back"; fill: #6b7a89; clicked => { root.cam-id = ""; } }
     }
 }

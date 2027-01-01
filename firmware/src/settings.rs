@@ -1,7 +1,7 @@
-//! Standalone on-device settings: first-boot PIN, Wi-Fi, API key, backend URL and paired cameras.
+//! Standalone on-device settings: first-boot PIN, Wi-Fi, backend URL and the pairing with 21ID.
 //!
 //! Persistence: ESP = NVS namespace "smart" (same keys as `network`: ssid, pass, url, token, plus
-//! "pin", "pin_fails", "cams"); host = a JSON file ($SMART_SETTINGS_FILE, default in the temp dir).
+//! "pin", "pin_fails"); host = a JSON file ($SMART_SETTINGS_FILE, default in the temp dir).
 //! Every write is read back before success is reported, and Wi-Fi/key/backend changes restart the
 //! device only after that. The PIN is stored as salted PBKDF2-HMAC-SHA256; failed attempts are counted
 //! in storage *before* the check so a power cut cannot buy free guesses. Secrets are never logged.
@@ -9,10 +9,10 @@
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "espidf")]
 const NS: &str = "smart";
 const AUTO_LOCK: Duration = Duration::from_secs(180);
 const PBKDF2_ROUNDS: u32 = 6000;
-const MAX_CAMERAS: usize = 8;
 const FREE_ATTEMPTS: u32 = 3;
 
 // ---------------------------------------------------------------- storage
@@ -375,52 +375,6 @@ fn clean_backend(u: &str) -> Result<String, String> {
     Ok(u.to_string())
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Cam {
-    id: String,
-    h: u8,
-    v: u8,
-}
-
-fn valid_cam_id(id: &str) -> bool {
-    (1..=32).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
-fn percent(s: &str) -> Result<u8, String> {
-    match s.trim().parse::<u8>() {
-        Ok(n @ 10..=100) => Ok(n),
-        _ => Err("Camera horizontal/vertical must be 10-100".into()),
-    }
-}
-
-fn parse_cams(s: &str) -> Vec<Cam> {
-    s.split(',')
-        .filter_map(|e| {
-            let mut p = e.split(':');
-            let (id, h, v) = (p.next()?, p.next()?, p.next()?);
-            if p.next().is_some() || !valid_cam_id(id) {
-                return None;
-            }
-            Some(Cam {
-                id: id.to_string(),
-                h: percent(h).ok()?,
-                v: percent(v).ok()?,
-            })
-        })
-        .take(MAX_CAMERAS)
-        .collect()
-}
-
-fn join_cams(c: &[Cam]) -> String {
-    c.iter()
-        .map(|c| format!("{}:{}:{}", c.id, c.h, c.v))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 // ---------------------------------------------------------------- core
 
 pub struct Reply {
@@ -562,11 +516,7 @@ impl<S: Store> Core<S> {
         }
     }
 
-    fn cams(&self) -> Vec<Cam> {
-        parse_cams(&self.store.get("cams").ok().flatten().unwrap_or_default())
-    }
-
-    fn apply(&mut self, op: &str, a: &str, b: &str, c: &str, now: Instant) -> Reply {
+    fn apply(&mut self, op: &str, a: &str, b: &str, now: Instant) -> Reply {
         if self.active.is_some() && op != "close" {
             // Any activity keeps a not-yet-authenticated overlay open too.
             if !self.authed {
@@ -603,49 +553,17 @@ impl<S: Store> Core<S> {
                 Ok(()) => self.save(&[("ssid", a), ("pass", b)], true, "Wi-Fi saved, restarting"),
                 Err(e) => reply("admin", e),
             },
-            "token" => match valid_token(a) {
-                Ok(()) => self.save(&[("token", a)], true, "API key saved, restarting"),
+            "unpair" => match self.store.remove("token") {
+                Ok(()) => Reply {
+                    restart: true,
+                    ..reply("admin", "Pairing removed, restarting")
+                },
                 Err(e) => reply("admin", e),
             },
             "backend" => match clean_backend(a) {
                 Ok(u) => self.save(&[("url", &u)], true, "Backend saved, restarting"),
                 Err(e) => reply("admin", e),
             },
-            "add" => {
-                let parsed = if valid_cam_id(a) {
-                    percent(b).and_then(|h| {
-                        percent(c).map(|v| Cam {
-                            id: a.to_string(),
-                            h,
-                            v,
-                        })
-                    })
-                } else {
-                    Err("Camera id: 1-32 letters, digits, _ . -".to_string())
-                };
-                let cam = match parsed {
-                    Ok(c) => c,
-                    Err(e) => return reply("admin", e),
-                };
-                let mut list = self.cams();
-                match list.iter().position(|x| x.id == cam.id) {
-                    Some(i) => list[i] = cam,
-                    None if list.len() >= MAX_CAMERAS => {
-                        return reply("admin", format!("At most {MAX_CAMERAS} cameras"))
-                    }
-                    None => list.push(cam),
-                }
-                self.save(&[("cams", &join_cams(&list))], false, "Camera saved")
-            }
-            "remove" => {
-                let mut list = self.cams();
-                let before = list.len();
-                list.retain(|x| x.id != a);
-                if list.len() == before {
-                    return reply("admin", "No such camera");
-                }
-                self.save(&[("cams", &join_cams(&list))], false, "Camera removed")
-            }
             _ => reply("admin", "Unknown action"),
         }
     }
@@ -673,17 +591,32 @@ impl<S: Store> Core<S> {
 
 // ---------------------------------------------------------------- public API
 
-/// Paired cameras for the network layer, as `{"id","horizontal","vertical"}`.
-pub fn cameras() -> Vec<serde_json::Value> {
-    let raw = platform_store()
-        .get("cams")
+/// The token of the pairing. `SMART_DEVICE_TOKEN` is the value before anything was stored.
+pub fn token() -> Option<String> {
+    let stored = platform_store().get("token").ok().flatten();
+    #[cfg(target_os = "espidf")]
+    let fallback = option_env!("SMART_DEVICE_TOKEN").map(String::from);
+    #[cfg(not(target_os = "espidf"))]
+    let fallback = std::env::var("SMART_DEVICE_TOKEN").ok();
+    stored.or(fallback).filter(|t| valid_token(t).is_ok())
+}
+
+/// Keeps the token (read back before it counts) or forgets it.
+pub fn set_token(token: Option<&str>) -> Result<(), String> {
+    match token {
+        Some(t) => valid_token(t).and_then(|_| put(&platform_store(), "token", t)),
+        None => platform_store().remove("token"),
+    }
+}
+
+/// Language of the panel's own words and of signed-out views: stored "lang" or `SMART_LANG`.
+pub fn lang() -> String {
+    platform_store()
+        .get("lang")
         .ok()
         .flatten()
-        .unwrap_or_default();
-    parse_cams(&raw)
-        .into_iter()
-        .map(|c| serde_json::json!({ "id": c.id, "horizontal": c.h, "vertical": c.v }))
-        .collect()
+        .or_else(|| option_env!("SMART_LANG").map(String::from))
+        .unwrap_or_else(|| "en".to_string())
 }
 
 fn qr_image(text: &str) -> slint::Image {
@@ -715,7 +648,7 @@ fn refresh(ui: &crate::Terminal, core: &Core<impl Store>) {
     s.set_version(env!("CARGO_PKG_VERSION").into());
     s.set_ssid(core.get_or("ssid", option_env!("SMART_WIFI_SSID")).into());
     s.set_backend(core.get_or("url", option_env!("SMART_API_URL")).into());
-    s.set_cameras(join_cams(&core.cams()).into());
+    s.set_paired(token().is_some());
 }
 
 fn restart() {
@@ -767,9 +700,9 @@ pub fn install(ui: &crate::Terminal) {
 
     let weak = ui.as_weak();
     let c = core.clone();
-    ui.global::<crate::Setup>().on_submit(move |op, a, b, cc| {
+    ui.global::<crate::Setup>().on_submit(move |op, a, b| {
         let Some(ui) = weak.upgrade() else { return };
-        let r = c.borrow_mut().apply(&op, &a, &b, &cc, Instant::now());
+        let r = c.borrow_mut().apply(&op, &a, &b, Instant::now());
         refresh(&ui, &c.borrow());
         let s = ui.global::<crate::Setup>();
         s.set_message(r.message.into());
@@ -842,19 +775,19 @@ mod tests {
         let t = Instant::now();
         let mut c = core(t);
         assert_eq!(c.open(t), "setup");
-        let r = c.apply("wifi", "net", "password1", "", t);
+        let r = c.apply("wifi", "net", "password1", t);
         assert_eq!(r.page, "setup");
         assert!(c.store.get("ssid").unwrap().is_none());
-        assert_eq!(c.apply("pin", "12", "", "", t).page, "setup");
-        assert_eq!(c.apply("pin", "1234", "", "", t).page, "setup");
-        let r = c.apply("close", "", "", "", t);
+        assert_eq!(c.apply("pin", "12", "", t).page, "setup");
+        assert_eq!(c.apply("pin", "1234", "", t).page, "setup");
+        let r = c.apply("close", "", "", t);
         assert!(!r.close && r.page == "setup");
         assert!(!c.tick(t + AUTO_LOCK + secs(1)));
         assert_eq!(c.open(t), "setup");
-        assert_eq!(c.apply("pin", "123456", "", "", t).page, "admin");
+        assert_eq!(c.apply("pin", "123456", "", t).page, "admin");
         assert_eq!(c.open(t), "public");
         // A second pin cannot overwrite the first.
-        assert_eq!(c.apply("pin", "999999", "", "", t).page, "public");
+        assert_eq!(c.apply("pin", "999999", "", t).page, "public");
         assert!(c.unlock("123456", t).is_ok());
     }
 
@@ -902,7 +835,7 @@ mod tests {
         c.set_pin("123456", t).unwrap();
         assert!(!c.tick(t + secs(100)));
         assert_eq!(
-            c.apply("backend", "https://example.com", "", "", t + secs(100))
+            c.apply("backend", "https://example.com", "", t + secs(100))
                 .page,
             "admin"
         );
@@ -910,7 +843,6 @@ mod tests {
         let r = c.apply(
             "backend",
             "https://other.example",
-            "",
             "",
             t + secs(100) + AUTO_LOCK,
         );
@@ -923,10 +855,11 @@ mod tests {
         let t = Instant::now();
         let mut c = core(t);
         c.set_pin("123456", t).unwrap();
-        c.apply("lock", "", "", "", t);
-        let r = c.apply("token", "abcdefgh1234", "", "", t);
+        c.apply("lock", "", "", t);
+        c.store.set("token", "abcdefgh1234").unwrap();
+        let r = c.apply("unpair", "", "", t);
         assert!(r.close && !r.restart);
-        assert!(c.store.get("token").unwrap().is_none());
+        assert!(c.store.get("token").unwrap().is_some());
     }
 
     #[test]
@@ -934,11 +867,11 @@ mod tests {
         let t = Instant::now();
         let mut c = core(t);
         c.set_pin("123456", t).unwrap();
-        let r = c.apply("wifi", "School21", "longpassword", "", t);
+        let r = c.apply("wifi", "School21", "longpassword", t);
         assert!(r.restart);
         assert_eq!(c.store.get("ssid").unwrap().unwrap(), "School21");
         assert_eq!(c.store.get("pass").unwrap().unwrap(), "longpassword");
-        let r = c.apply("wifi", "School21", "short", "", t);
+        let r = c.apply("wifi", "School21", "short", t);
         assert!(!r.restart);
         assert_eq!(c.store.get("pass").unwrap().unwrap(), "longpassword");
     }
@@ -993,47 +926,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cameras_add_update_remove_and_limits() {
-        let t = Instant::now();
-        let mut c = core(t);
-        c.set_pin("123456", t).unwrap();
-        assert!(c.apply("add", "door-1", "60", "60", t).message == "Camera saved");
-        assert!(c.apply("add", "door-1", "100", "10", t).message == "Camera saved");
-        assert_eq!(c.store.get("cams").unwrap().unwrap(), "door-1:100:10");
-        for bad in [
-            ("bad id", "60", "60"),
-            ("x", "9", "60"),
-            ("x", "60", "101"),
-            ("x", "6.5", "60"),
-            ("a:b", "60", "60"),
-        ] {
-            assert_ne!(
-                c.apply("add", bad.0, bad.1, bad.2, t).message,
-                "Camera saved",
-                "{bad:?}"
-            );
-        }
-        for i in 0..MAX_CAMERAS {
-            c.apply("add", &format!("c{i}"), "60", "60", t);
-        }
-        assert_eq!(c.cams().len(), MAX_CAMERAS);
-        assert_eq!(
-            c.apply("remove", "door-1", "", "", t).message,
-            "Camera removed"
-        );
-        assert_eq!(c.cams().len(), MAX_CAMERAS - 1);
-        assert_eq!(
-            c.apply("remove", "nope", "", "", t).message,
-            "No such camera"
-        );
-    }
-
-    #[test]
-    fn camera_list_round_trip_ignores_garbage() {
-        let l = parse_cams("a:60:60,bad,b:5:60,c:10:100,d:1:2:3");
-        assert_eq!(join_cams(&l), "a:60:60,c:10:100");
-    }
 
     #[test]
     fn file_store_persists_and_is_isolated() {

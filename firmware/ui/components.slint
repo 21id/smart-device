@@ -1,122 +1,59 @@
-export global Palette {
-    out property <color> bg: #0C8CE9;
-    out property <color> deep: #005EA2;
-    out property <color> row: #0982D9;
-    out property <color> bar: #0675C5;
-    out property <color> accent: #7fd4ff;
-    out property <color> warn-bg: #FF9428;
-    out property <color> warn-deep: #9A7648;
-    out property <color> warn-row: #BD8341;
-    out property <color> warn-bar: #A88961;
-}
+// Colours of docs/screen/view-format; 21ID says per view whether it is light and which accent it has.
+export global Theme {
+    in-out property <bool> light;
+    in-out property <color> accent: #0c8ce9;
+    in-out property <color> accent-ink: #071523;
+    out property <color> bg: light ? #f5f6f5 : #161616;
+    out property <color> emphasis: light ? #eceeed : #252727;
+    out property <color> text: light ? #171a19 : #f5f6f5;
+    out property <color> subtle: light ? #565d5a : #adafae;
+    out property <color> line: light ? #d6dad8 : #343736;
+    out property <color> good: light ? #106b37 : #5ee08c;
+    out property <color> warning: light ? #7a4a00 : #ffd397;
+    out property <color> attention: light ? #8f1f33 : #ff9cac;
 
-// 24x24 stroke glyph for buttons. `kind`: plus | report | checkin | cancel | back | earlier | later.
-export component Glyph inherits Image {
-    in property <string> kind;
-    width: 20px;
-    height: 20px;
-    image-fit: contain;
-    colorize: white;
-    source: root.kind == "plus" ? @image-url("icons/glyph-plus.svg")
-        : root.kind == "report" ? @image-url("icons/glyph-report.svg")
-        : root.kind == "checkin" ? @image-url("icons/glyph-checkin.svg")
-        : root.kind == "cancel" ? @image-url("icons/glyph-cancel.svg")
-        : root.kind == "back" || root.kind == "earlier" ? @image-url("icons/glyph-back.svg")
-        : @image-url("icons/glyph-next.svg");
+    pure public function surface(kind: int) -> color {
+        return kind == 1 ? self.emphasis
+            : kind == 2 ? self.accent.with-alpha(0.18)
+            : kind == 3 ? (self.light ? #e2f5e9 : #112d21)
+            : kind == 4 ? (self.light ? #fdf1da : #362a16)
+            : kind == 5 ? (self.light ? #fdecef : #3a1820)
+            : transparent;
+    }
+    pure public function tone(kind: int) -> color {
+        return kind == 1 ? self.subtle : kind == 2 ? self.accent : kind == 3 ? self.good
+            : kind == 4 ? self.warning : kind == 5 ? self.attention : self.text;
+    }
 }
 
 export component Button inherits Rectangle {
-    in property <string> icon;
     in property <string> text;
-    in property <color> fill;
-    in property <bool> enabled: true;
+    // 0 default, 1 positive (accent), 2 destructive
+    in property <int> style;
     callback clicked();
-    height: 46px;
-    background: !enabled ? fill.mix(Palette.deep, 0.6) : touch.pressed ? fill.mix(Palette.deep, 0.55) : fill;
-    animate background { duration: 80ms; }
+    min-height: 56px;
+    min-width: 88px;
+    horizontal-stretch: 1;
+    border-radius: 12px;
+    background: style == 1 ? (touch.pressed ? Theme.accent.darker(0.25) : Theme.accent)
+        : touch.pressed ? Theme.line : Theme.emphasis;
+    border-width: style == 2 ? 2px : 0px;
+    border-color: Theme.attention;
+    animate background { duration: 90ms; }
     HorizontalLayout {
-        alignment: center;
-        spacing: 8px;
-        if root.icon != "": Glyph {
-            kind: root.icon;
-            colorize: root.enabled ? white : #ffffff80;
-            y: (parent.height - self.height) / 2;
-        }
+        padding-left: 10px;
+        padding-right: 10px;
         Text {
             text: root.text;
-            color: root.enabled ? white : #ffffff80;
-            font-size: 18px;
+            color: root.style == 1 ? Theme.accent-ink : root.style == 2 ? Theme.attention : Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            wrap: word-wrap;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component Tile inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    in property <color> fill: Palette.bar;
-    in property <color> chosen: Palette.deep;
-    callback clicked();
-    height: 44px;
-    background: selected ? chosen : tile-touch.pressed ? chosen.with-alpha(0.7) : fill.with-alpha(0.45);
-    Text {
-        text: root.text;
-        color: root.selected ? white : Palette.accent;
-        font-size: 17px;
-        font-weight: root.selected ? 700 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    tile-touch := TouchArea { clicked => { root.clicked(); } }
-}
-
-export component Banner inherits Rectangle {
-    in property <string> room;
-    in property <string> clock;
-    callback tapped();
-    height: 56px;
-    Text {
-        x: 0px;
-        text: root.room;
-        color: white;
-        font-size: 40px;
-        font-weight: 800;
-        vertical-alignment: center;
-        overflow: elide;
-        width: parent.width - 190px;
-    }
-    // Clock wraps onto two lines (time / date) in the narrow box.
-    Text {
-        x: parent.width - 176px;
-        width: 100px;
-        height: parent.height;
-        text: root.clock;
-        color: white;
-        font-size: 16px;
-        font-weight: 700;
-        wrap: word-wrap;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-    Image {
-        x: parent.width - 66px;
-        y: (parent.height - self.height) / 2;
-        width: 66px;
-        height: 33px;
-        image-fit: contain;
-        colorize: white;
-        source: @image-url("icons/21.svg");
-    }
-    TouchArea {
-        x: parent.width - 180px;
-        width: 180px;
-        clicked => { root.tapped(); }
-    }
+    touch := TouchArea { clicked => { root.clicked(); } }
 }
 
 // Dot ring spinner; no paths.
@@ -134,41 +71,5 @@ export component Spinner inherits Rectangle {
         y: root.size / 2 - self.height / 2 + root.size * 0.38 * Math.sin(i * 45deg);
         background: root.tint;
         opacity: (Math.mod(i - root.phase + 8, 8) + 1) / 8;
-    }
-}
-
-// 24x24 line icons (stroke, round caps). `kind`: telegram | camera | profile | approve | card.
-export component Icon inherits Rectangle {
-    in property <string> kind;
-    in property <color> tint: white;
-    width: 28px;
-    height: 28px;
-    border-radius: 14px;
-    background: Palette.deep.with-alpha(0.55);
-    Image {
-        x: 5px; y: 5px; width: 18px; height: 18px;
-        image-fit: contain;
-        colorize: root.tint;
-        source: root.kind == "telegram" ? @image-url("icons/icon-telegram.svg")
-            : root.kind == "camera" ? @image-url("icons/icon-camera.svg")
-            : root.kind == "profile" ? @image-url("icons/icon-profile.svg")
-            : root.kind == "approve" ? @image-url("icons/icon-approve.svg")
-            : @image-url("icons/icon-card.svg");
-    }
-}
-
-export component Step inherits HorizontalLayout {
-    in property <string> kind;
-    in property <string> text;
-    in property <color> soft: white;
-    spacing: 8px;
-    height: 34px;
-    Icon { kind: root.kind; tint: root.soft; y: (parent.height - self.height) / 2; }
-    Text {
-        text: root.text;
-        color: white;
-        font-size: 13px;
-        wrap: word-wrap;
-        vertical-alignment: center;
     }
 }

@@ -1,45 +1,58 @@
-import { Palette, Button, Tile, Banner, Icon, Step, Spinner } from "components.slint";
+import { Theme, Button, Spinner } from "components.slint";
+import { Block, BlockItem, LeafItem, CellItem } from "card.slint";
 import { Settings } from "settings.slint";
 export { Setup } from "settings.slint";
+export { Theme, BlockItem, CellItem, LeafItem }
 
-export struct EventRow {
-    summary: string,
-    title: string,
-    participants: string,
-    detail: string,
+export struct Words {
+    starting: string, pair-title: string, pair-help: string, offline: string, offline-help: string,
+    blocked: string, broken: string, retry: string, still: string, ends: string, stay: string, signout: string,
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    callback clicked();
+    width: 56px;
+    height: 48px;
+    background: touch.pressed ? Theme.emphasis : transparent;
+    Image { x: 16px; y: 12px; width: 24px; height: 24px; source: root.icon; colorize: Theme.text; image-fit: contain; }
+    touch := TouchArea { clicked => { root.clicked(); } }
 }
 
 export component Terminal inherits Window {
     width: 480px;
     height: 480px;
-    in property <[string]> room-names;
-    in property <int> room-index;
-    in property <string> clock;
-    in property <[EventRow]> events;
-    in property <int> selected;
-    in property <bool> urgent;
-    in property <string> location;
-    in property <[string]> durations;
-    in property <int> duration-index;
-    in property <[string]> slots;
-    in property <int> slot-index;
-    in property <string> page: "loading";
-    in property <string> message;
-    in property <image> qr;
-    in property <string> more;
+    background: Theme.bg;
 
-    callback room(int);
-    callback select-event(int);
-    callback duration(int);
-    callback slot(int);
-    callback action(string);
+    // Names come from 21ID in any of the five languages: their letters have to be embedded too.
+    out property <string> glyphs: "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюяҒғӢӣҚқӮӯҲҳҶҷЎўÖöĞğŞşÇçʻʼ’‘“”«»–—…·✓№−•";
+
+    in property <string> mode: "starting";
+    in property <string> page-title;
+    in property <string> page-subtitle;
+    in property <string> clock;
+    in property <string> code;
+    in property <[BlockItem]> blocks;
+    in property <bool> centred;
+    in property <string> toast;
+    in property <bool> signed-in;
+    in property <int> warning: -1;
+    in property <Words> words;
+
+    callback tap(int);
+    callback home();
+    callback sign-out();
+    callback stay();
+    callback retry();
     callback open-settings();
     in-out property <bool> settings-visible: false;
     in-out property <bool> waiting: false;
     property <int> taps: 0;
 
-    // Triple tap on the banner within 1s opens settings.
-    function tap() {
+    public function scroll-top() { scroll.content-y = 0px; }
+
+    // Three taps on the title within a second open the PIN-protected settings.
+    function title-tap() {
         taps += 1;
         if (taps >= 3) {
             taps = 0;
@@ -52,223 +65,180 @@ export component Terminal inherits Window {
         triggered => { root.taps = 0; }
     }
 
-    property <color> bg: urgent ? Palette.warn-bg : Palette.bg;
-    property <color> deep: urgent ? Palette.warn-deep : Palette.deep;
-    property <color> row-bg: urgent ? Palette.warn-row : Palette.row;
-    property <color> bar: urgent ? Palette.warn-bar : Palette.bar;
-    property <color> soft: urgent ? #ffe9cc : Palette.accent;
-    property <string> room-name: room-index >= 0 && room-index < room-names.length ? room-names[room-index] : "";
-    property <bool> tabs: room-names.length > 1;
+    // ---------- top bar ----------
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 480px;
+        height: 48px;
+        HorizontalLayout {
+            if root.mode == "view": IconButton { icon: @image-url("icons/glyph-home.svg"); clicked => { root.home(); } }
+            Rectangle {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    x: root.mode == "view" ? 4px : 16px;
+                    width: parent.width - self.x - 12px;
+                    height: parent.height;
+                    alignment: center;
+                    Text {
+                        text: root.page-title != "" ? root.page-title : "21ID";
+                        color: Theme.text;
+                        font-size: 20px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    if root.page-subtitle != "": Text {
+                        text: root.page-subtitle;
+                        color: Theme.subtle;
+                        font-size: 16px;
+                        overflow: elide;
+                    }
+                }
+                TouchArea { clicked => { root.title-tap(); } }
+            }
+            Text { text: root.clock; color: Theme.subtle; font-size: 20px; vertical-alignment: center; }
+            Rectangle {
+                width: 24px;
+                Rectangle {
+                    x: 10px;
+                    y: 20px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.mode == "view" || root.mode == "pairing" ? Theme.good : Theme.warning;
+                }
+            }
+            if root.signed-in: IconButton { icon: @image-url("icons/glyph-signout.svg"); clicked => { root.sign-out(); } }
+            if !root.signed-in: Rectangle { width: 8px; }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    }
 
-    background: bg;
-
-    // ---------- loading (shown until the first state arrives) ----------
-    if page == "loading": Rectangle {
-        Text {
-            text: root.message != "" ? root.message : "Starting...";
-            color: white;
-            font-size: 26px;
-            font-weight: 700;
-            wrap: word-wrap;
-            width: 416px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+    // ---------- the view of 21ID or of an app ----------
+    scroll := Flickable {
+        x: 0;
+        y: 48px;
+        width: 480px;
+        height: 432px;
+        visible: root.mode == "view";
+        content-width: 480px;
+        content-height: max(self.height, content.preferred-height);
+        content := VerticalLayout {
+            x: 0;
+            y: root.centred ? max(0px, (scroll.height - self.preferred-height) / 2) : 0px;
+            width: 480px;
+            height: self.preferred-height;
+            padding: 16px;
+            for block in root.blocks: Block { block: block; tap(i) => { root.tap(i); } }
         }
     }
 
-    // ---------- schedule ----------
-    if page == "schedule": VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
-        Banner { room: root.room-name; clock: root.clock; tapped => { root.tap(); } }
-        if tabs: HorizontalLayout {
-            spacing: 6px;
-            height: 34px;
-            for name[i] in room-names: Rectangle {
-                background: i == room-index ? root.deep : root.row-bg;
-                Text { text: name; color: white; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
-                TouchArea { clicked => { root.room(i); } }
-            }
-        }
-        for ev[i] in events: Rectangle {
-            background: i == selected ? root.deep : root.row-bg;
-            height: i == selected ? 108px : 58px;
-            clip: true;
-            TouchArea { clicked => { root.select-event(i); } }
-            VerticalLayout {
-                padding: 8px;
-                spacing: 3px;
-                Text { text: ev.summary; color: root.soft; font-size: 16px; overflow: elide; }
-                Text { text: ev.title; color: white; font-size: 18px; font-weight: i == selected ? 700 : 400; overflow: elide; }
-                if i == selected: Text { text: ev.participants; color: root.soft; font-size: 14px; overflow: elide; }
-                if i == selected: Text { text: ev.detail; color: root.soft; font-size: 14px; overflow: elide; }
-            }
-        }
-        if events.length == 0: Rectangle {
-            background: root.row-bg;
-            height: root.message != "" ? 96px : 58px;
-            Text {
-                width: 440px;
-                text: root.message != "" ? root.message : "No bookings today";
-                color: white;
-                font-size: 18px;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-        if more != "": Rectangle {
-            background: root.row-bg;
-            height: 52px;
-            Text { x: 8px; text: root.more; color: root.soft; font-size: 15px; vertical-alignment: center; overflow: elide; width: 440px; }
-            TouchArea { clicked => { root.action("more"); } }
-        }
-        Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 8px;
-            Button { icon: "plus"; text: "Create new booking"; fill: root.bar; enabled: room-names.length > 0; clicked => { root.action("new"); } }
-            Button { icon: "report"; text: "Report"; fill: root.bar; enabled: events.length > 0; clicked => { root.action("report"); } }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Button { icon: "checkin"; text: "Check in"; fill: root.bar; enabled: events.length > 0; clicked => { root.action("checkin"); } }
-            Button { icon: "cancel"; text: "Cancel booking"; fill: root.bar; enabled: events.length > 0; clicked => { root.action("cancel"); } }
-        }
-    }
-
-    // ---------- book ----------
-    if page == "book": VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
-        Banner { room: root.room-name; clock: root.clock; tapped => { root.tap(); } }
+    // ---------- pairing ----------
+    if root.mode == "pairing": VerticalLayout {
+        x: 32px;
+        y: 48px;
+        width: 416px;
+        height: 432px;
+        alignment: center;
+        spacing: 24px;
+        Text { text: root.words.pair-title; color: Theme.text; font-size: 32px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
         Rectangle {
-            background: root.deep;
-            height: 54px;
-            Text { x: 10px; width: 440px; text: root.location; color: white; font-size: 17px; vertical-alignment: center; overflow: elide; }
+            height: 112px;
+            border-radius: 16px;
+            background: Theme.emphasis;
+            Text { text: root.code; color: Theme.text; font-size: 48px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
         }
-        HorizontalLayout {
-            spacing: 6px;
-                for d[i] in durations: Tile {
-                    text: d;
-                    selected: i == duration-index;
-                    fill: root.bar;
-                    chosen: root.deep;
-                    height: 38px;
-                    clicked => { root.duration(i); }
-                }
-        }
-        HorizontalLayout {
-            spacing: 6px;
-                for s[i] in slots: Tile {
-                    text: s;
-                    selected: i == slot-index;
-                    fill: root.bar;
-                    chosen: root.deep;
-                    height: 56px;
-                    clicked => { root.slot(i); }
-                }
-        }
-        Text {
-            text: "Pick a time, then confirm with QR or 21ID card";
-            color: root.soft;
-            font-size: 15px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 8px;
-            Button { icon: "earlier"; text: "Earlier"; fill: root.bar; clicked => { root.action("prev"); } }
-            Button { icon: "later"; text: "Later"; fill: root.bar; clicked => { root.action("next"); } }
-        }
-        Button { icon: "back"; text: "Back to menu"; fill: root.bar; clicked => { root.action("back"); } }
+        Text { text: root.words.pair-help; color: Theme.subtle; font-size: 20px; horizontal-alignment: center; wrap: word-wrap; }
     }
 
-    // ---------- auth ----------
-    if page == "auth": VerticalLayout {
-        padding: 16px;
-        spacing: 6px;
-        Banner { room: root.room-name; clock: root.clock; tapped => { root.tap(); } }
-        Text {
-            text: root.message;
-            color: white;
-            font-size: 24px;
-            font-weight: 700;
-            height: 30px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+    // ---------- starting, offline, blocked, broken ----------
+    if root.mode == "starting": VerticalLayout {
+        x: 32px;
+        y: 48px;
+        width: 416px;
+        height: 432px;
+        alignment: center;
+        spacing: 24px;
+        HorizontalLayout { alignment: center; Spinner { tint: Theme.accent; } }
+        Text { text: root.words.starting; color: Theme.subtle; font-size: 20px; horizontal-alignment: center; }
+    }
+    if root.mode == "offline" || root.mode == "blocked" || root.mode == "broken": VerticalLayout {
+        x: 32px;
+        y: 48px;
+        width: 416px;
+        height: 432px;
+        alignment: center;
+        spacing: 20px;
         HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 216px; height: 216px; background: white;
-                Image { x: 8px; y: 8px; width: 200px; height: 200px; source: root.qr; image-rendering: pixelated; }
-                Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 40px; height: 30px; background: white;
-                    Image {
-                        x: 3px; y: 3px; width: 34px; height: 24px;
-                        image-fit: contain;
-                        colorize: Palette.deep;
-                        source: @image-url("icons/21.svg");
-                    }
-                }
+                width: 96px;
+                height: 96px;
+                border-radius: 48px;
+                background: Theme.surface(root.mode == "offline" ? 4 : 5);
+                Text { text: "!"; color: Theme.tone(root.mode == "offline" ? 4 : 5); font-size: 48px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
             }
         }
-        HorizontalLayout {
+        Text {
+            text: root.mode == "offline" ? root.words.offline : root.mode == "blocked" ? root.words.blocked : root.words.broken;
+            color: Theme.text;
+            font-size: 24px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.mode == "offline": Text { text: root.words.offline-help; color: Theme.subtle; font-size: 20px; horizontal-alignment: center; }
+        if root.mode == "broken": HorizontalLayout {
             spacing: 8px;
-            VerticalLayout {
-                spacing: 2px;
-                Step { kind: "telegram"; soft: root.soft; text: "Scan with @id_21bot or phone camera"; }
-                Step { kind: "approve"; soft: root.soft; text: "Review the request and approve"; }
-            }
-            VerticalLayout {
-                spacing: 2px;
-                Step { kind: "profile"; soft: root.soft; text: "Sign in with your 21ID profile"; }
-                Step { kind: "card"; soft: root.soft; text: "Or tap your 21ID card on the reader"; }
-            }
+            Button { text: root.words.retry; style: 1; clicked => { root.retry(); } }
         }
-        Rectangle { vertical-stretch: 1; }
-        Button { icon: "back"; text: "Back"; fill: root.bar; clicked => { root.action("back"); } }
     }
 
-    // ---------- result ----------
-    if page == "result": VerticalLayout {
-        padding: 16px;
-        spacing: 10px;
-        Banner { room: root.room-name; clock: root.clock; tapped => { root.tap(); } }
-        Rectangle {
-            background: root.deep;
-            vertical-stretch: 1;
-            Text {
-                x: 16px; width: 416px;
-                text: root.message;
-                color: white;
-                font-size: 26px;
-                font-weight: 700;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                height: parent.height;
-            }
+    // ---------- toast ----------
+    if root.toast != "" && root.warning < 0: Rectangle {
+        x: 16px;
+        y: 480px - self.height - 16px;
+        width: 448px;
+        height: note.preferred-height;
+        border-radius: 12px;
+        background: Theme.text;
+        note := VerticalLayout {
+            padding: 14px;
+            Text { text: root.toast; color: Theme.bg; font-size: 20px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
         }
-        Button { text: "OK"; fill: root.bar; clicked => { root.action("back"); } }
     }
 
-    // ---------- waiting overlay ----------
-    if waiting: Rectangle {
-        background: #00000080;
+    // ---------- waiting ----------
+    if root.waiting: Rectangle {
+        background: #00000060;
+        TouchArea { }
+        Spinner { size: 64px; x: 208px; y: 208px; tint: Theme.accent; }
+    }
+
+    // ---------- the 15 seconds before the end ----------
+    if root.warning >= 0: Rectangle {
+        background: #000000d0;
         TouchArea { }
         Rectangle {
-            width: 120px; height: 120px;
-            border-radius: 16px;
-            background: root.deep;
-            Spinner { size: 64px; x: 28px; y: 28px; }
+            x: 40px;
+            y: (480px - self.height) / 2;
+            width: 400px;
+            height: warn.preferred-height;
+            border-radius: 20px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.line;
+            warn := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text { text: root.words.still; color: Theme.text; font-size: 32px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: root.words.ends; color: Theme.subtle; font-size: 20px; horizontal-alignment: center; }
+                Text { text: root.warning; color: Theme.warning; font-size: 48px; font-weight: 700; horizontal-alignment: center; }
+                Button { text: root.words.stay; style: 1; clicked => { root.stay(); } }
+                Button { text: root.words.signout; clicked => { root.sign-out(); } }
+            }
         }
     }
 
-    // ---------- settings ----------
-    if settings-visible: Settings {}
+    if root.settings-visible: Settings {}
 }
