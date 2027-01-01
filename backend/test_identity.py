@@ -251,3 +251,40 @@ def test_frame_prefixes_match_auth_api(up):
     identity.start(s, "04AABBCCDDEEFF", "AF0000000000000000")
     assert identity.finish(s, "E" * 43, "AF0000000000000000")[0] == "pending"
     assert not any(c[0].endswith("reader/finish") for c in up.calls)
+
+
+@pytest.mark.parametrize("status,code,shown", [
+    (409, "face_recognition_refused", "face_recognition_refused"),
+    (409, "face_not_enrolled", "face_not_enrolled"),
+    (403, "student_blocked", "student_blocked"),
+    (404, "student_not_found", "student_not_found"),
+    (429, "rate_limited", "rate_limited"),
+    (409, "something_new", "unavailable"),
+    (500, None, "unavailable"),
+])
+def test_face_refusals_have_their_own_text_and_offer_the_qr(up, monkeypatch, status, code, shown):
+    monkeypatch.setenv("ROOM_IDENTITY_URL", "https://app.test")
+    monkeypatch.setenv("ROOM_IDENTITY_TOKEN", "I" * 40)
+    monkeypatch.setattr(identity, "_client", httpx.Client(transport=httpx.MockTransport(
+        lambda req: httpx.Response(status, json={"code": code, "message": "server text"}))))
+    result = identity.face_access("ada")
+    assert result["ok"] is False and result["code"] == shown
+    assert "QR" in result["text"] and "server text" not in result["text"]
+
+
+def test_face_access_names_one_student_and_the_app(up, monkeypatch):
+    monkeypatch.setenv("ROOM_IDENTITY_URL", "https://app.test")
+    monkeypatch.setenv("ROOM_IDENTITY_TOKEN", "I" * 40)
+    seen = []
+
+    def h(req):
+        seen.append((req.method, req.url.path, req.headers["authorization"], json.loads(req.content)))
+        return httpx.Response(200, json={"subject": SUB, "nickname": "ada"})
+
+    monkeypatch.setattr(identity, "_client", httpx.Client(transport=httpx.MockTransport(h)))
+    assert identity.face_access("ada") == {"ok": True, "subject": SUB, "nickname": "ada"}
+    assert seen == [("POST", "/api/room-identity/resolve", "Bearer " + "I" * 40,
+                     {"nickname": "ada", "purpose": "face", "app_id": "dev"})]
+    assert identity.face_access("bob")["code"] == "unavailable"
+    monkeypatch.setenv("ROOM_IDENTITY_TOKEN", "")
+    assert identity.face_access("ada")["code"] == "unavailable" and len(seen) == 2

@@ -1,0 +1,26 @@
+.adm{--n:#12295a;--b:#2563eb;--l:#e5eaf3;font:14px/1.4 system-ui,sans-serif;color:var(--n);display:grid;gap:16px;max-width:1100px;margin:0 auto;padding:16px}
+.adm section{background:#fff;border:1px solid var(--l);border-radius:10px;padding:14px;display:grid;gap:10px}
+.adm h2{margin:0;font-size:16px}.adm h3{margin:0;font-size:14px}
+.adm form,.adm .row{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.adm label{display:grid;gap:3px;font-size:12px;font-weight:600}
+.adm input,.adm select{height:34px;border:1px solid #c3cde0;border-radius:6px;padding:0 8px;font:inherit;color:var(--n);background:#fff;min-width:0}
+.adm input[type=number]{width:84px}
+.adm button{height:34px;border:0;border-radius:6px;padding:0 12px;background:var(--b);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.adm button.sec{background:#fff;color:var(--n);border:1px solid #c3cde0}
+.adm button.danger{background:#fff;color:#b42318;border:1px solid #f1b5af}
+.adm :focus-visible{outline:2px solid var(--b);outline-offset:2px}
+.adm .msg{min-height:18px;font-size:13px}.adm .msg.err{color:#b42318}.adm .msg.ok{color:#067647}
+.adm .plan{position:relative;display:inline-block;max-width:100%;touch-action:none;cursor:crosshair;box-shadow:0 0 0 1px var(--l);line-height:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+.adm .plan img{max-width:100%;display:block;width:auto;height:auto;user-select:none;-webkit-user-drag:none}
+.adm .bx{position:absolute;border:2px solid #7d8db0;background:rgba(18,41,90,.12);pointer-events:none}
+.adm .bx.cur{border-color:var(--b);background:rgba(37,99,235,.25)}
+.adm ul{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px}
+.adm li{display:flex;gap:6px;align-items:center;border:1px solid var(--l);border-radius:16px;padding:2px 4px 2px 10px}
+.adm li button{height:24px;padding:0 8px}
+.adm .upl{display:grid;gap:8px;flex:1 1 100%}
+.adm .ups{display:grid;gap:6px}
+.adm .up{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:8px;align-items:center}
+.adm .up .fn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.adm .up .st{font-size:12px}.adm .up .st.err{color:#b42318}.adm .up .st.ok{color:#067647}
+.adm input[type=file]{height:auto;padding:4px 8px}
+@media(max-width:600px){.adm .up{grid-template-columns:1fr 1fr}.adm .up .fn{grid-column:1/-1}}

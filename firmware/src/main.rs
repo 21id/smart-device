@@ -6,10 +6,14 @@ slint::include_modules!();
 #[cfg(target_os = "espidf")]
 mod board;
 mod controller;
+mod flow;
 mod network;
-#[cfg(any(target_os = "espidf", test))]
+// Card sign-in has no route in the terminal protocol yet: the reader code is kept and tested.
+#[cfg(test)]
 mod nfc;
 mod settings;
+mod strings;
+mod view;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
@@ -164,6 +168,7 @@ mod io {
             let pos = |(x, y): (i32, i32)| LogicalPosition::new(x as f32, y as f32);
             match crate::board::touch() {
                 Some(p) if !self.down => {
+                    crate::controller::TOUCHED.store(true, Ordering::Relaxed);
                     self.down = true;
                     self.last = p;
                     w.dispatch_event(WindowEvent::PointerPressed {
@@ -198,7 +203,7 @@ mod io {
 #[cfg(not(target_os = "espidf"))]
 mod io {
     //! Host: `smart-terminal --script FILE | --shot OUT.png`. Env SMART_API_URL (http://localhost:PORT)
-    //! and SMART_DEVICE_TOKEN configure the backend. Script lines (`#` comments):
+    //! and optionally SMART_DEVICE_TOKEN configure the server. Script lines (`#` comments):
     //!   wait MS | tap X Y | drag X1 Y1 X2 Y2 | shot OUT.png | quit
     use super::*;
     use slint::platform::{PointerEventButton, WindowEvent};
@@ -223,7 +228,7 @@ mod io {
 
     const USAGE: &str = "usage: smart-terminal --script FILE | --shot OUT.png\n\
         script: wait MS | tap X Y | drag X1 Y1 X2 Y2 | shot OUT.png | quit\n\
-        env: SMART_API_URL=http://localhost:PORT SMART_DEVICE_TOKEN=<token>";
+        env: SMART_API_URL=http://localhost:PORT [SMART_DEVICE_TOKEN=<token>] [SMART_LANG=en|ru|uz|uz_new|tg]";
 
     fn parse(text: &str) -> Result<VecDeque<Step>, String> {
         let mut out = VecDeque::new();
@@ -299,10 +304,13 @@ mod io {
                     Some(Step::Wait(ms)) => {
                         self.resume = Instant::now() + Duration::from_millis(ms)
                     }
-                    Some(Step::Press(x, y)) => w.dispatch_event(WindowEvent::PointerPressed {
-                        position: pos(x, y),
-                        button: PointerEventButton::Left,
-                    }),
+                    Some(Step::Press(x, y)) => {
+                        crate::controller::TOUCHED.store(true, Ordering::Relaxed);
+                        w.dispatch_event(WindowEvent::PointerPressed {
+                            position: pos(x, y),
+                            button: PointerEventButton::Left,
+                        })
+                    }
                     Some(Step::Move(x, y)) => w.dispatch_event(WindowEvent::PointerMoved {
                         position: pos(x, y),
                     }),

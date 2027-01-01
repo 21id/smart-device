@@ -1,17 +1,26 @@
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
+from pathlib import Path
+
 from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import admin
 import camera
+import floors
 import identity
+import retention
+import sessions
+import site_booking
 import store
 
 Status = Literal["pending", "approved", "denied", "expired", "conflict"]
@@ -19,6 +28,8 @@ TERMINAL = {"approved", "denied", "expired", "conflict"}
 RETAIN = 120  # seconds a finished action stays queryable
 MAX_PENDING = 4  # unfinished actions per device
 MAX_CARD_STARTS = 5  # card/start calls per action
+FACE_WAIT = 1.0  # seconds a new action may wait for the named face check
+_face_checks = ThreadPoolExecutor(max_workers=4, thread_name_prefix="face-check")
 
 
 class Event(BaseModel):
@@ -75,11 +86,17 @@ class ActionIn(BaseModel):
         return self
 
 
+class FaceNote(BaseModel):
+    code: str
+    text: str
+
+
 class ActionOut(BaseModel):
     id: str
     qr: str
     interval: int
     expires_in: int
+    face: Optional[FaceNote] = None  # neutral: the camera cannot be used for this booking
 
 
 class PollOut(BaseModel):
@@ -119,20 +136,58 @@ class Pending:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     store.init()
+    sessions.init()
+    floors.init()
+    retention.start()
     yield
 
 
 app = FastAPI(title="Smart device API", lifespan=lifespan)
 app.include_router(admin.router)
 app.include_router(camera.router)
+app.include_router(sessions.router)
+app.include_router(floors.router)
+app.include_router(site_booking.router)
+
+STATIC = Path(__file__).parent / "static"
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
+       "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; manifest-src 'self'; "
+       "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+SECURITY = {
+    "Content-Security-Policy": CSP,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
 
 
 @app.middleware("http")
-async def _no_store(request, call_next):
+async def _headers(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/v1/camera/"):
+    path = request.url.path
+    if path.startswith(("/v1/camera/", "/site/")) or path in ("/", "/manage"):
         response.headers["Cache-Control"] = "no-store"
+    if not path.startswith("/admin"):  # the legacy admin page renders inline styles
+        for k, v in SECURITY.items():
+            response.headers.setdefault(k, v)
     return response
+
+
+@app.get("/healthz", include_in_schema=False)
+def healthz() -> dict:
+    return {"ok": True}
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/manage", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html", media_type="text/html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 bearer = HTTPBearer(auto_error=False)
 _actions: dict[str, Pending] = {}
 _guard = threading.Lock()
@@ -234,6 +289,20 @@ def schedule(did: int = Depends(device_id)) -> dict:
     return store.schedule(did)
 
 
+def _face_note(did: int, action: ActionIn) -> Optional[FaceNote]:
+    """Neutral hint for a booking with one student; the QR never waits for it longer than FACE_WAIT."""
+    names = [name for room in store.schedule(did)["rooms"] if room["id"] == action.room_id
+             for e in room["events"] if e["id"] == action.event_id for name in e["participants"]]
+    if len(names) != 1 or not store.NICK.match(names[0].lower()):
+        return None
+    check = _face_checks.submit(identity.face_access, names[0].lower())
+    try:
+        return None if check.result(FACE_WAIT)["ok"] else FaceNote(**identity.FACE_PUBLIC)
+    except TimeoutError:
+        check.cancel()
+        return None
+
+
 @app.post("/v1/actions", response_model=ActionOut)
 def create_action(body: ActionIn, did: int = Depends(device_id)) -> ActionOut:
     cams = {}
@@ -264,7 +333,8 @@ def create_action(body: ActionIn, did: int = Depends(device_id)) -> ActionOut:
             _reserved[did] -= 1
             if not _reserved[did]:
                 del _reserved[did]
-    return ActionOut(id=aid, qr=qr, interval=interval, expires_in=expires_in)
+    return ActionOut(id=aid, qr=qr, interval=interval, expires_in=expires_in,
+                     face=_face_note(did, body) if cams else None)
 
 
 @app.post("/v1/actions/{aid}/poll", response_model=PollOut)

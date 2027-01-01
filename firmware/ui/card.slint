@@ -1,0 +1,154 @@
+// Draws the flattened view of src/view.rs: blocks of cells of leaves.
+import { Theme, Button } from "components.slint";
+
+export struct LeafItem {
+    kind: int, text: string, extra: string, size: int, bold: bool, tone: int, align: int, lines: int,
+    gap: int, separator: bool, style: int, tap: int, tap2: int, selected: bool, img: image, img-w: int, img-h: int,
+}
+export struct CellItem { weight: int, valign: int, surface: int, tap: int, leaves: [LeafItem] }
+export struct BlockItem { surface: int, tap: int, gap: int, separator: bool, cells: [CellItem] }
+
+component Words inherits Text {
+    in property <LeafItem> leaf;
+    text: leaf.text;
+    color: Theme.tone(leaf.tone);
+    // Literal sizes, so that the glyphs of each are embedded.
+    font-size: leaf.size == 16 ? 16px : leaf.size == 24 ? 24px : leaf.size == 32 ? 32px : leaf.size == 48 ? 48px : 20px;
+    font-weight: leaf.bold ? 700 : 400;
+    wrap: leaf.lines == 1 || leaf.lines < 0 ? no-wrap : word-wrap;
+    overflow: leaf.lines < 0 ? clip : elide;
+    horizontal-alignment: leaf.align == 1 ? center : leaf.align == 2 ? right : left;
+}
+
+component Step inherits Rectangle {
+    in property <string> sign;
+    callback clicked();
+    width: 64px;
+    height: 56px;
+    border-radius: 12px;
+    background: touch.pressed ? Theme.line : Theme.emphasis;
+    Text { text: root.sign; color: Theme.text; font-size: 32px; horizontal-alignment: center; vertical-alignment: center; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Leaf inherits VerticalLayout {
+    in property <LeafItem> leaf;
+    callback tap(int);
+    padding-top: leaf.gap * 1px;
+    if leaf.separator: VerticalLayout {
+        padding-bottom: 8px;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+    if leaf.kind == 0: Words { leaf: root.leaf; }
+    if leaf.kind == 1: HorizontalLayout {
+        alignment: leaf.align == 1 ? center : leaf.align == 2 ? end : start;
+        Rectangle {
+            width: leaf.img-w * 1px;
+            height: leaf.img-h * 1px;
+            border-radius: leaf.style == 3 ? self.width / 2 : leaf.selected ? 12px : 4px;
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: leaf.img;
+                image-rendering: leaf.selected ? pixelated : smooth;
+            }
+        }
+    }
+    if leaf.kind == 2: HorizontalLayout {
+        spacing: 12px;
+        Text { text: leaf.text; color: Theme.subtle; font-size: 20px; min-width: 130px; }
+        Text { text: leaf.extra; color: Theme.text; font-size: 20px; font-weight: 700; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+    if leaf.kind == 3: Button { text: leaf.text; style: leaf.style; clicked => { root.tap(leaf.tap); } }
+    if leaf.kind == 4: Rectangle {
+        min-height: 56px;
+        min-width: 72px;
+        border-radius: 12px;
+        border-width: 2px;
+        border-color: leaf.selected ? Theme.accent : Theme.line;
+        background: leaf.selected ? Theme.accent.with-alpha(0.2) : touch.pressed ? Theme.emphasis : transparent;
+        Text {
+            width: parent.width - 8px;
+            text: leaf.text;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: leaf.selected ? 700 : 400;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        touch := TouchArea { clicked => { root.tap(leaf.tap); } }
+    }
+    if leaf.kind == 5: HorizontalLayout {
+        spacing: 12px;
+        Text { text: leaf.text; color: Theme.subtle; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
+        Step { sign: "−"; clicked => { root.tap(leaf.tap); } }
+        Text { text: leaf.extra; color: Theme.text; font-size: 32px; font-weight: 700; width: 72px; horizontal-alignment: center; vertical-alignment: center; }
+        Step { sign: "+"; clicked => { root.tap(leaf.tap2); } }
+    }
+    if leaf.kind == 6: Rectangle {
+        min-height: 56px;
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: leaf.text; color: Theme.text; font-size: 20px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            Rectangle {
+                width: 64px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: leaf.selected ? Theme.accent : Theme.line;
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    y: 4px;
+                    x: leaf.selected ? 32px : 4px;
+                    border-radius: 14px;
+                    background: white;
+                    animate x { duration: 120ms; easing: ease-out; }
+                }
+            }
+        }
+        TouchArea { clicked => { root.tap(leaf.tap); } }
+    }
+}
+
+component Cell inherits Rectangle {
+    in property <CellItem> cell;
+    in property <bool> padded;
+    callback tap(int);
+    horizontal-stretch: cell.weight;
+    border-radius: 12px;
+    background: cell.tap >= 0 && area.pressed ? Theme.line : Theme.surface(cell.surface);
+    area := TouchArea { enabled: cell.tap >= 0; clicked => { root.tap(cell.tap); } }
+    VerticalLayout {
+        padding: root.cell.surface != 0 ? 12px : 0px;
+        alignment: cell.valign == 1 ? center : cell.valign == 2 ? end : start;
+        for leaf in cell.leaves: Leaf { leaf: leaf; tap(i) => { root.tap(i); } }
+    }
+}
+
+export component Block inherits VerticalLayout {
+    in property <BlockItem> block;
+    callback tap(int);
+    padding-top: block.gap * 1px;
+    if block.separator: VerticalLayout {
+        padding-bottom: 8px;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+    Rectangle {
+        border-radius: 12px;
+        background: block.tap >= 0 && area.pressed ? Theme.line : Theme.surface(block.surface);
+        area := TouchArea { enabled: block.tap >= 0; clicked => { root.tap(block.tap); } }
+        HorizontalLayout {
+            padding: block.surface != 0 ? 12px : 0px;
+            spacing: 8px;
+            for cell in block.cells: Cell {
+                cell: cell;
+                // Columns that share the width are equal, whatever their words.
+                preferred-width: cell.weight > 0 ? 0px : self.min-width;
+                tap(i) => { root.tap(i); }
+            }
+        }
+    }
+}

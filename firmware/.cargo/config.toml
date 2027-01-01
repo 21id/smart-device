@@ -1,5 +1,4 @@
-# Host (screenshot/test) builds use the default target. Device build:
-#   cargo +esp build --release --target xtensa-esp32s3-espidf -Zbuild-std=std,panic_abort
+# Host (screenshot/test) builds use the default target. Device build: ./build-esp32s3.sh
 [target.xtensa-esp32s3-espidf]
 linker = "ldproxy"
 runner = "espflash flash --monitor"

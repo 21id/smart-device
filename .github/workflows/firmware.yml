@@ -1,0 +1,81 @@
+name: firmware
+
+# Tests and compiles only: nothing is flashed or published.
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            firmware/target
+          key: host-${{ runner.os }}-1.101.0-${{ hashFiles('firmware/Cargo.lock') }}
+      - run: cargo test --locked
+        working-directory: firmware
+  esp32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: esp-rs/xtensa-toolchain@ec6d36527049a7f4fb2cb0c1a644668c1bb8a2a4 # v1.7.0
+        # espup asks the GitHub API for the toolchain; anonymous runners share a rate limit. The job token
+        # can only read this repository.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: "1.100.0.0"
+          buildtargets: esp32s3
+          ldproxy: "true"
+      # ESP-IDF (the version in firmware/.cargo/config.toml) is downloaded into firmware/.embuild.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            firmware/.embuild
+            firmware/target
+          key: esp32s3-${{ runner.os }}-1.100.0.0-${{ hashFiles('firmware/Cargo.lock', 'firmware/.cargo/config.toml', 'firmware/sdkconfig.defaults', 'firmware/partitions.csv') }}
+      - name: Compile and link for the device (no flashing), image must fit the app partition
+        run: ./build-esp32s3.sh
+        working-directory: firmware
+      # No SMART_* variables are set, so the image holds no Wi-Fi name, password or token.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smart-terminal-esp32s3
+          path: |
+            firmware/target/xtensa-esp32s3-espidf/release/smart-terminal
+            firmware/target/xtensa-esp32s3-espidf/release/smart-terminal.bin
+            firmware/target/xtensa-esp32s3-espidf/release/bootloader.bin
+            firmware/target/xtensa-esp32s3-espidf/release/partition-table.bin
+          retention-days: 14
+          if-no-files-found: error

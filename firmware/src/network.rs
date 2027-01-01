@@ -1,18 +1,20 @@
-//! JSON-over-HTTP client for the backend. Bearer device token; HTTPS with certificate validation on
+//! HTTP client for 21ID. The flow adds the headers; HTTPS with certificate validation on
 //! the device (needs Wi-Fi and a synced clock), loopback-only plain HTTP on the host.
 //!
-//! Configuration (never in source): device reads NVS namespace "smart" keys ssid, pass, url, token,
-//! falling back to build-time env SMART_WIFI_SSID, SMART_WIFI_PASS, SMART_API_URL, SMART_DEVICE_TOKEN.
+//! Configuration (never in source): device reads NVS namespace "smart" keys ssid, pass, url,
+//! falling back to build-time env SMART_WIFI_SSID, SMART_WIFI_PASS, SMART_API_URL; the address is
+//! https://app.21id.uz when none is set.
 //! Optional SMART_CA_PEM (build-time path) pins a private LAN CA for https; certificates are always verified.
-//! Host reads runtime env SMART_API_URL and SMART_DEVICE_TOKEN.
+//! Host reads runtime env SMART_API_URL.
 
 use std::sync::OnceLock;
+
+use crate::flow::Answer;
 
 const MAX_BODY: usize = 1 << 20;
 
 struct Config {
     url: String,
-    token: String,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -33,24 +35,31 @@ fn config() -> Result<&'static Config, String> {
         .ok_or_else(|| "network not initialised".to_string())
 }
 
-fn clean_url(url: &str, token: &str) -> Result<Config, String> {
+fn clean_url(url: &str) -> Result<Config, String> {
     let url = url.trim().trim_end_matches('/');
-    if url.is_empty() || token.is_empty() {
-        return Err("API URL or device token not configured".into());
-    }
-    if url.bytes().any(|b| b <= b' ') || token.bytes().any(|b| b <= b' ' || b == 0x7F) {
-        return Err("invalid API configuration".into());
+    if url.is_empty() || url.bytes().any(|b| b <= b' ') {
+        return Err("API URL not configured".into());
     }
     Ok(Config {
         url: url.to_string(),
-        token: token.to_string(),
     })
 }
 
-/// Perform a request; `Ok` is the body of a 2xx response, anything else is `Err("HTTP <status>")` or a transport error.
-pub fn request(method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+/// Perform a request; `Ok` is any HTTP answer, `Err` a transport error.
+pub fn request(
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<Answer, String> {
     check(method, path)?;
-    platform::request(config()?, method, path, body)
+    if headers
+        .iter()
+        .any(|(_, v)| v.bytes().any(|b| b < b' ' || b == 0x7F))
+    {
+        return Err("invalid header".into());
+    }
+    platform::request(config()?, method, path, headers, body)
 }
 
 #[cfg(target_os = "espidf")]
@@ -79,7 +88,7 @@ mod platform {
     static WIFI_FAIL_LOGGED: AtomicBool = AtomicBool::new(false);
     static HTTPS_OK: AtomicBool = AtomicBool::new(false);
 
-    pub fn online() -> bool {
+    fn online() -> bool {
         ONLINE.load(Ordering::Relaxed)
     }
 
@@ -118,12 +127,14 @@ mod platform {
         let nvs = EspNvs::new(nvs_part.clone(), "smart", false).ok();
         let ssid = nvs_get(&nvs, "ssid", option_env!("SMART_WIFI_SSID"));
         let pass = nvs_get(&nvs, "pass", option_env!("SMART_WIFI_PASS"));
-        let url = nvs_get(&nvs, "url", option_env!("SMART_API_URL"));
-        let token = nvs_get(&nvs, "token", option_env!("SMART_DEVICE_TOKEN"));
+        let mut url = nvs_get(&nvs, "url", option_env!("SMART_API_URL"));
+        if url.is_empty() {
+            url = "https://app.21id.uz".to_string();
+        }
         if ssid.is_empty() {
             return Err("Wi-Fi SSID not configured".into());
         }
-        let cfg = clean_url(&url, &token)?;
+        let cfg = clean_url(&url)?;
         if !cfg.url.starts_with("https://") {
             return Err("API URL must be https://".into());
         }
@@ -183,14 +194,19 @@ mod platform {
         cfg: &Config,
         method: &str,
         path: &str,
+        headers: &[(&str, &str)],
         body: Option<&str>,
-    ) -> Result<String, String> {
-        let r = request_inner(cfg, method, path, body);
-        if let Err(x) = &r {
-            if path == "/v1/schedule" && !HTTPS_OK.load(Ordering::Relaxed) {
-                // Error text only: never URL, headers, token or body.
-                println!("status https: schedule request failed: {x}");
+    ) -> Result<Answer, String> {
+        let r = request_inner(cfg, method, path, headers, body);
+        match &r {
+            // Error text only: never URL, headers, token or body.
+            Err(x) if !HTTPS_OK.load(Ordering::Relaxed) => {
+                println!("status https: request failed: {x}")
             }
+            Ok(_) if !HTTPS_OK.swap(true, Ordering::Relaxed) => {
+                println!("status https: first request succeeded")
+            }
+            _ => {}
         }
         r
     }
@@ -199,8 +215,9 @@ mod platform {
         cfg: &Config,
         method: &str,
         path: &str,
+        extra: &[(&str, &str)],
         body: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<Answer, String> {
         if !online() {
             return Err("offline".into());
         }
@@ -228,12 +245,8 @@ mod platform {
             ..Default::default()
         })
         .map_err(e)?;
-        let auth = format!("Bearer {}", cfg.token);
         let len = body.map(|b| b.len().to_string());
-        let mut headers = vec![
-            ("Authorization", auth.as_str()),
-            ("Accept", "application/json"),
-        ];
+        let mut headers = extra.to_vec();
         if let Some(l) = &len {
             headers.push(("Content-Type", "application/json"));
             headers.push(("Content-Length", l.as_str()));
@@ -245,6 +258,8 @@ mod platform {
         }
         conn.initiate_response().map_err(e)?;
         let status = conn.status();
+        let number = |name: &str| conn.header(name).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let size = (number("X-Width"), number("X-Height"));
         let mut out = Vec::new();
         let mut buf = [0u8; 1024];
         loop {
@@ -257,13 +272,11 @@ mod platform {
             }
             out.extend_from_slice(&buf[..n]);
         }
-        if !(200..300).contains(&status) {
-            return Err(format!("HTTP {status}"));
-        }
-        if path == "/v1/schedule" && !HTTPS_OK.swap(true, Ordering::Relaxed) {
-            println!("status https: first schedule request succeeded");
-        }
-        String::from_utf8(out).map_err(|_| "response is not UTF-8".to_string())
+        Ok(Answer {
+            status,
+            body: out,
+            size,
+        })
     }
 }
 
@@ -276,8 +289,7 @@ mod platform {
 
     pub fn init() -> Result<(), String> {
         let url = std::env::var("SMART_API_URL").unwrap_or_default();
-        let token = std::env::var("SMART_DEVICE_TOKEN").unwrap_or_default();
-        let _ = CONFIG.set(clean_url(&url, &token)?);
+        let _ = CONFIG.set(clean_url(&url)?);
         Ok(())
     }
 
@@ -307,8 +319,9 @@ mod platform {
         cfg: &Config,
         method: &str,
         path: &str,
+        headers: &[(&str, &str)],
         body: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<Answer, String> {
         let (addr, host, prefix) = target(&cfg.url)?;
         let sa = addr
             .to_socket_addrs()
@@ -320,9 +333,11 @@ mod platform {
         s.set_read_timeout(Some(Duration::from_secs(10))).ok();
         s.set_write_timeout(Some(Duration::from_secs(10))).ok();
         let mut req = format!(
-            "{method} {prefix}{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n",
-            cfg.token
+            "{method} {prefix}{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
         );
+        for (name, value) in headers {
+            req.push_str(&format!("{name}: {value}\r\n"));
+        }
         match body {
             Some(b) => req.push_str(&format!(
                 "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}",
@@ -338,7 +353,7 @@ mod platform {
         parse_response(&raw)
     }
 
-    pub(super) fn parse_response(raw: &[u8]) -> Result<String, String> {
+    pub(super) fn parse_response(raw: &[u8]) -> Result<Answer, String> {
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -350,23 +365,29 @@ mod platform {
             .and_then(|l| l.split(' ').nth(1))
             .and_then(|c| c.parse().ok())
             .ok_or("malformed status line")?;
-        let chunked = lines.any(|l| {
-            let l = l.to_ascii_lowercase();
-            l.starts_with("transfer-encoding:") && l.contains("chunked")
-        });
+        let (mut chunked, mut size) = (false, (0, 0));
+        for line in lines {
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            match name.to_ascii_lowercase().as_str() {
+                "transfer-encoding" => chunked = value.contains("chunked"),
+                "x-width" => size.0 = value.parse().unwrap_or(0),
+                "x-height" => size.1 = value.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
         let body = &raw[split + 4..];
         let body = if chunked {
             dechunk(body)?
         } else {
             body.to_vec()
         };
-        if !(200..300).contains(&status) {
-            return Err(format!("HTTP {status}"));
-        }
         if body.len() > MAX_BODY {
             return Err("response too large".into());
         }
-        String::from_utf8(body).map_err(|_| "response is not UTF-8".to_string())
+        Ok(Answer { status, body, size })
     }
 
     fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {
@@ -405,22 +426,20 @@ mod tests {
         assert!(check("GET", "v1/x").is_err());
         assert!(check("GET", "/v1/x\r\nX: y").is_err());
         assert!(check("TRACE", "/x").is_err());
-        assert!(check("POST", "/v1/actions").is_ok());
+        assert!(check("POST", "/api/terminal/view").is_ok());
     }
 
     #[test]
     fn parses_responses() {
-        assert_eq!(
-            platform::parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap(),
-            "{}"
-        );
-        assert_eq!(
-            platform::parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n").unwrap(),
-            "abcde"
-        );
-        assert_eq!(
-            platform::parse_response(b"HTTP/1.1 409 Conflict\r\n\r\n{}").unwrap_err(),
-            "HTTP 409"
-        );
+        let a = platform::parse_response(
+            b"HTTP/1.1 200 OK\r\nX-Width: 2\r\nX-Height: 1\r\n\r\nabcd",
+        )
+        .unwrap();
+        assert_eq!((a.status, a.body.as_slice(), a.size), (200, &b"abcd"[..], (2, 1)));
+        let a = platform::parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n").unwrap();
+        assert_eq!(a.body, b"abcde");
+        let a = platform::parse_response(b"HTTP/1.1 409 Conflict\r\n\r\n{}").unwrap();
+        assert_eq!(a.status, 409);
+        assert!(request("GET", "/x", &[("A", "b\r\nC: d")], None).is_err());
     }
 }

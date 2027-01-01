@@ -1,0 +1,42 @@
+name: booking
+on:
+  push:
+    branches: ["release/**"]
+  pull_request:
+    branches: ["release/**"]
+permissions:
+  contents: read
+concurrency:
+  group: booking-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.5"
+          python-version: "3.14"
+      - run: uv sync --frozen
+      - name: Tests with coverage (90% gate)
+        run: uv run --locked pytest -q --cov=. --cov-branch --cov-report=term --cov-report=xml --cov-fail-under=90
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t booking:ci backend
+      - name: Image runs nonroot and answers /healthz
+        run: |
+          docker run -d --name b -p 8000:8000 booking:ci
+          [ "$(docker exec b id -u)" = 10001 ]
+          for _ in $(seq 20); do curl -fs localhost:8000/healthz && exit 0; sleep 1; done
+          docker logs b; exit 1

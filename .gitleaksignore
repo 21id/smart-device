@@ -1,0 +1,4 @@
+# 2026-12-29: made-up token in a unit test
+38874dd36141e768cc1cae7d2fa5448b708ef67a:firmware/src/settings.rs:generic-api-key:927
+# 2027-01-01: made-up pairing token in the unit test unauthenticated_cannot_change_settings
+aa0c1ed55f950e396360bfd5d16a90fc6c92686a:firmware/src/settings.rs:generic-api-key:859

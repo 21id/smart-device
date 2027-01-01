@@ -16,3 +16,16 @@ backend/settings.json
 __pycache__/
 .venv/
 .DS_Store
+.codegraph/
+
+# never committed
+local/
+settings.json
+*settings*.local.json
+config.local.env
+*.db
+*.db-*
+.DS_Store
+target/
+.embuild/
+.pio/
